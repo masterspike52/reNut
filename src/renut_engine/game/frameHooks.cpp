@@ -20,10 +20,12 @@
 #include <string>
 #include <thread>
 
+#include "renut_engine/app/renut_logging.h"
 #include "renut_engine/app/renut_settings.h"
 #include "renut_engine/game/arcade_api.h"
 #include "renut_engine/game/custom_npcs.h"
 #include "renut_engine/game/part_api.h"
+#include "renut_engine/game/physics_timing.h"
 #include "renut_engine/game/stereo.h"
 #include "renut_engine/ui/position_overlay.h"
 #include "nuttool/session.h"
@@ -41,6 +43,11 @@ struct FrameSettings final : rex::SettingOwner {
 	REX_SETTING(bool, renut_physics_substeps, true,
 		"Above 60 fps, shorten the physics step to a frame's length so every frame "
 		"advances physics by one step. Needs renut_physics_whole_steps.");
+	REX_SETTING(bool, renut_physics_game_delta, false,
+		"Experimental: size physics steps from game time instead of the smoothed frame rate. "
+		"Requires whole steps and substeps. Disable to restore the original scheduler.");
+	REX_SETTING(bool, renut_physics_log, false,
+		"Log physics calls, skipped advances and requested vs. submitted time once per second.");
 	REX_SETTING(std::string, frame_cap, "60",
 		"Frame-rate cap (low-overhead limiter that cuts GPU load). "
 		"Off = uncapped, Display = match monitor refresh. With renut_vsync on, the "
@@ -162,71 +169,54 @@ REX_HOOK_RAW(sub_824FF2F0)
 	renut::game::ChallengeMusicTick(ctx, base, 0, false);
 }
 
-// Havok's physics step (sub_82353060) gets a whole number of steps each frame,
-// carrying the remainder; above 60 fps the step is shortened to a frame's length.
-static constexpr float kPhysicsStep = 0.016666668f;  // the step sub_8224B3A8 sends
-static constexpr int kMaxPhysicsSteps = 4;            // the physics thread's cap (x step)
-static constexpr double kMaxSplit = 8.0;              // 1/480 s, for up to 480 fps
-
 REX_EXTERN(__imp__sub_82353060);
 
-// Physics thread state (sub_82353060 runs only there).
-static double g_physicsCarry = 0.0;          // seconds the steps sent are behind
-static double g_physicsFrameAverage = 0.0;   // seconds between frames, smoothed
-static std::chrono::steady_clock::time_point g_physicsLastFrame{};
-
-// How many steps the 1/60 s step is cut into (1 at 60 fps and below, 2.4 at
-// 144 fps), from the measured frame interval.
-static double renutPhysicsSplit()
+// These are inputs to Havok. Only the original guest code knows how many steps actually ran.
+static void LogPhysics(double interval, double delta, renut::physics::Advance advance, bool direct)
 {
-	using clock = std::chrono::steady_clock;
-	const clock::time_point now = clock::now();
-	const double interval = g_physicsLastFrame.time_since_epoch().count() == 0
-		? 0.0 : std::chrono::duration<double>(now - g_physicsLastFrame).count();
-	g_physicsLastFrame = now;
-
-	if (!g_frame.renut_physics_substeps.Get()) {
-		g_physicsFrameAverage = 0.0;
-		return 1.0;
-	}
-	// Ignore pauses, loading and hitches.
-	if (interval > 0.0 && interval < 0.1)
-		g_physicsFrameAverage = g_physicsFrameAverage > 0.0
-			? g_physicsFrameAverage + (interval - g_physicsFrameAverage) * 0.1
-			: interval;
-	if (g_physicsFrameAverage <= 0.0)
-		return 1.0;
-	// Frames per 1/60 s step.
-	return std::clamp(double(kPhysicsStep) / g_physicsFrameAverage, 1.0, kMaxSplit);
-}
-
-// void physicsStep(float frameDelta, float step), physics thread.
-REX_HOOK_RAW(sub_82353060)
-{
-	const double split = renutPhysicsSplit();
-	if (!g_frame.renut_physics_whole_steps.Get() ||float(ctx.f2.f64) != kPhysicsStep) {
-		g_physicsCarry = 0.0;
-		__imp__sub_82353060(ctx, base);
+	struct Sample {
+		double elapsed = 0, requested = 0, submitted = 0;
+		unsigned calls = 0, skipped = 0, multiple = 0;
+		bool direct = false;
+	};
+	static Sample sample;
+	if (!g_frame.renut_physics_log.Get()) {
+		if (sample.calls) sample = {};
 		return;
 	}
-	float step = float(double(kPhysicsStep) / split);
-	double wanted = ctx.f1.f64 + g_physicsCarry;
-	// A hitch: 1/60 s steps catch up with it.
-	if (step < kPhysicsStep && wanted > kMaxPhysicsSteps * double(step)) {
-		step = kPhysicsStep;
-		wanted = ctx.f1.f64;
+	if (sample.direct != direct || interval >= 1.0)
+		sample = {};
+	sample.direct = direct;
+	if (sample.calls) sample.elapsed += interval;
+	++sample.calls;
+	sample.skipped += delta > 0 && advance.delta == 0;
+	sample.multiple += advance.delta > 1.5 * advance.step;
+	sample.requested += delta;
+	sample.submitted += advance.delta;
+	if (sample.elapsed >= 1.0) {
+		RNUT_INFO("[physics] game_delta={} calls={} skipped={} multi={} requested={:.3f}ms submitted={:.3f}ms",
+			direct, sample.calls, sample.skipped, sample.multiple, sample.requested * 1000, sample.submitted * 1000);
+		sample = {};
 	}
-	int steps = int(std::floor(wanted / step + 0.5));
-	// With short steps a frame takes at least one step, unless physics is
-	// already well ahead.
-	if (step < kPhysicsStep && ctx.f1.f64 >= 0.5 * step && wanted >= 0.25 * step)
-		steps = std::max(steps, 1);
-	// The physics thread's own cap.
-	steps = std::clamp(steps, 0, kMaxPhysicsSteps);
-	const double sent = double(float(steps) * step);
-	g_physicsCarry = std::clamp(wanted - sent, -double(step), double(step));
-	ctx.f1.f64 = sent;
-	ctx.f2.f64 = double(step);
+}
+
+// void physicsStep(float frameDelta, float step), called only on the physics thread.
+REX_HOOK_RAW(sub_82353060)
+{
+	using clock = std::chrono::steady_clock;
+	static clock::time_point last{};
+	static renut::physics::Timing timing;
+	const auto now = clock::now();
+	const double interval = last == clock::time_point{} ? 0.0 : std::chrono::duration<double>(now - last).count();
+	last = now;
+
+	const bool whole = g_frame.renut_physics_whole_steps.Get();
+	const bool substeps = g_frame.renut_physics_substeps.Get();
+	const bool direct = g_frame.renut_physics_game_delta.Get();
+	const auto advance = timing.Schedule(ctx.f1.f64, ctx.f2.f64, interval, whole, substeps, direct);
+	LogPhysics(interval, ctx.f1.f64, advance, whole && substeps && direct && float(ctx.f2.f64) == renut::physics::kStep);
+	ctx.f1.f64 = advance.delta;
+	ctx.f2.f64 = advance.step;
 	__imp__sub_82353060(ctx, base);
 }
 

@@ -167,7 +167,7 @@ function(renut_xenos_shader_cache TARGET)
     set(dump_outputs "")
     if(NOT EXISTS "${RENUT_SHADER_DUMP_DIR}")
         if(NOT EXISTS "${RENUT_ASSETS_DIR}/default.xex")
-            message(FATAL_ERROR "No ${RENUT_ASSETS_DIR}/default.xex to dump shaders from: set "
+            message(STATUS "Build needs ${RENUT_ASSETS_DIR}/default.xex to dump shaders from: set "
                                 "RENUT_ASSETS_DIR to the game's assets directory")
         endif()
         set(dump_outputs "${RENUT_SHADER_DUMP_DIR}/manifest.csv")
@@ -175,6 +175,7 @@ function(renut_xenos_shader_cache TARGET)
             OUTPUT ${dump_outputs}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/dump_shaders.py"
                     --allow-problems --assets "${RENUT_ASSETS_DIR}" --out "${RENUT_SHADER_DUMP_DIR}"
+            DEPENDS "${RENUT_ASSETS_DIR}/default.xex" "${CMAKE_SOURCE_DIR}/tools/dump_shaders.py"
             COMMENT "Dumping Xenos shaders from ${RENUT_ASSETS_DIR} to ${RENUT_SHADER_DUMP_DIR}"
             USES_TERMINAL VERBATIM)
     endif()

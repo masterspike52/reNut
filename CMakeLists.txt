@@ -12,9 +12,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(REXSDK_DIR)
     add_subdirectory("${REXSDK_DIR}" rexglue-sdk)
 else()
-    find_package(rexglue 0.11.0 REQUIRED CONFIG)
+    find_package(rexglue 0.12.0 REQUIRED CONFIG)
 endif()
 rexglue_project(renut)
+
+add_subdirectory(tests EXCLUDE_FROM_ALL)
 
 set(RENUT_SOURCES
     src/main.cpp
@@ -93,9 +95,9 @@ endif()
 rexglue_setup_target(renut EXCLUDE rexgpu-xenos-null rexgpu-xenos-vulkan rexgpu-xenos-d3d12)
 
 option(RENUT_RELEASE "A release build: versioned by version.txt (else a dev build)" OFF)
-file(STRINGS "${CMAKE_SOURCE_DIR}/version.txt" RENUT_VERSION LIMIT_COUNT 1 REGEX "^[0-9]+(\\.[0-9]+)*")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/version.txt")
 if(RENUT_RELEASE)
+    file(STRINGS "${CMAKE_SOURCE_DIR}/version.txt" RENUT_VERSION LIMIT_COUNT 1 REGEX "^[0-9]+(\\.[0-9]+)*")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/version.txt")
     if(NOT RENUT_VERSION)
         message(FATAL_ERROR "version.txt holds no version (e.g. 1.2.3)")
     endif()
@@ -194,7 +196,7 @@ else()
     endif()
     set(renut_music_bundle "${RENUT_ASSETS_DIR}/Bundle/50/685374")
     if(NOT EXISTS "${renut_music_bundle}")
-        message(FATAL_ERROR "No ${renut_music_bundle} to make the launcher music from: set "
+        message(STATUS "Build needs ${renut_music_bundle} to make the launcher music from: set "
                             "RENUT_ASSETS_DIR to the game's assets directory")
     endif()
     set(renut_music "${renut_asset_dir}/launcher_music.ogg")

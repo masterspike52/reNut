@@ -1,0 +1,6 @@
+[submodule "thirdparty/plume"]
+	path = thirdparty/plume
+	url = https://github.com/renderbag/plume.git
+[submodule "thirdparty/reblue-XenosRecomp"]
+	path = thirdparty/reblue-XenosRecomp
+	url = https://github.com/masterspike52/reblue-XenosRecomp.git

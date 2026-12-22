@@ -396,6 +396,8 @@ constexpr renut::graphics_menu::CategorizedSetting kCategorized[] = {
     {"frame_cap", "Nuts&Bolts/Performance"},
     {"renut_physics_whole_steps", "Nuts&Bolts/Performance"},
     {"renut_physics_substeps", "Nuts&Bolts/Performance"},
+    {"renut_physics_game_delta", "Nuts&Bolts/Performance"},
+    {"renut_physics_log", "Nuts&Bolts/Performance"},
     {"fps_overlay", "Nuts&Bolts/Performance"},
     {"fps_overlay_size", "Nuts&Bolts/Performance"},
     {"banjo_skin", "Nuts&Bolts/Skins"},
