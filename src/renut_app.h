@@ -250,6 +250,8 @@ private:
                                 .blurred_game_frame = renut::gpu::BlurredGameFrameTexture,
                                 .config_file = config_path_,
                                 .leaderboard_block = [] {
+                                    if (std::string_view(RENUT_BUILD) == "reNut dev")
+                                        return std::string("this is a dev build");
                                     if (renut::game::AnyCheatOn())
                                         return std::string("cheats were used this session; restart the game to post again");
                                     if (renut::game::AnyModUsed())
