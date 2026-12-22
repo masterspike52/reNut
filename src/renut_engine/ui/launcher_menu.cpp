@@ -18,14 +18,9 @@
 #include <vector>
 
 #include <rex/app/app.h>
-#include <rex/hid/input_system.h>
-#include <rex/input_keys.h>
-#include <rex/module.h>
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 #include <rex/string/text.h>
-#include <rex/ui/ui_event.h>
-#include <rex/ui/ui_system.h>
 #include <rex/utility.h>
 #include <SDL3/SDL.h>
 
@@ -37,6 +32,7 @@
 #include "renut_engine/app/updater.h"
 #include "renut_engine/app/workshop.h"
 #include "renut_engine/game/graphics_menu.h"
+#include "renut_engine/game/keyboard_input.h"
 #include "renut_engine/gpu/backend/native_window.h"
 #include "renut_engine/gpu/backend/video.h"
 #include "renut_engine/mods/mod_loader.h"
@@ -231,7 +227,7 @@ constexpr Setting kGraphicsSettings[] = {
     {"renut.frame_cap", "Frame Cap"},
 };
 // INPUT: the keyboard and mouse switches, then every key bind
-// (Nuts&Bolts/Input's renut_key_*).
+// (renut::game::kKeyBindPrefix).
 constexpr Setting kInputSettings[] = {
     {"renut.renut_keyboard", "Keyboard Controls"},
     {"renut.renut_free_camera", "Free Camera"},
@@ -245,8 +241,6 @@ constexpr Setting kInputSettings[] = {
 };
 // The bottom middle check box: reNut's own updates (app/updater.h).
 constexpr const char kAutoUpdateSetting[] = "renut.renut_auto_update";
-constexpr const char kInputCategory[] = "Nuts&Bolts/Input";
-constexpr const char kKeyPrefix[] = "renut_key_";
 // Controller Input's choices: hid.drivers is a list of drivers, without its own.
 constexpr const char kDriversSetting[] = "hid.drivers";
 const std::vector<std::string> kDriverChoices = {"sdl3", "xinput"};
@@ -422,69 +416,6 @@ bool StepSetting(const rex::SettingBase &s, int dir, const fs::path &config_path
         (void)REX_SETTINGS().Save(config_path);
     return true;
 }
-
-// A key bind's label, from its description: "Controller left bumper." is
-// LEFT BUMPER, "Move forward (left stick up)." MOVE FORWARD.
-std::string KeyLabel(const rex::SettingBase &s, const std::string &name) {
-    if (name == "renut_key_walk")
-        return "WALK";
-    const std::string &help = s.GetHelp();
-    std::string label = help.substr(0, help.find_first_of(".:("));
-    if (label.rfind("Controller ", 0) == 0)
-        label = label.substr(11);
-    while (!label.empty() && label.back() == ' ')
-        label.pop_back();
-    return Upper(label.empty() ? name.substr(sizeof(kKeyPrefix) - 1) : label);
-}
-
-// Captures the next key or mouse button pressed in the game window while armed,
-// as the virtual keys the binds use (on the UI thread).
-class KeyCapture : public rex::ui::IUIEventListener {
-public:
-    // Added before the keyboard's and mouse camera's listeners (RenutApp::OnInit), so it hears a key first.
-    void Attach(rex::ui::IUISystem &ui) { guard_ = ui.AddEventListener(*this); }
-    void Detach() { guard_.Reset(); }
-    void Arm() {
-        pressed_ = rex::VirtualKey::kNone;
-        armed_ = true;
-    }
-    void Disarm() { armed_ = false; }
-    // The key pressed since Arm, once; kNone until one is.
-    rex::VirtualKey Take() {
-        const rex::VirtualKey key = pressed_;
-        pressed_ = rex::VirtualKey::kNone;
-        return key;
-    }
-
-    void OnInputEvent(rex::InputEvent &e) override {
-        using Type = rex::InputEvent::Type;
-        if (e.type == Type::kKeyDown) {
-            Press(e.key);
-            return;
-        }
-        if (e.type != Type::kButtonDown)
-            return;
-        switch (e.button) {
-        case rex::MouseButton::kLeft: Press(rex::VirtualKey::kLButton); break;
-        case rex::MouseButton::kRight: Press(rex::VirtualKey::kRButton); break;
-        case rex::MouseButton::kMiddle: Press(rex::VirtualKey::kMButton); break;
-        case rex::MouseButton::kX1: Press(rex::VirtualKey::kXButton1); break;
-        case rex::MouseButton::kX2: Press(rex::VirtualKey::kXButton2); break;
-        default: break;
-        }
-    }
-    void OnUIEvent(const rex::ui::UIEvent &) override {}
-
-private:
-    void Press(rex::VirtualKey key) {
-        if (armed_ && pressed_ == rex::VirtualKey::kNone)
-            pressed_ = key;
-    }
-
-    rex::ScopeGuard guard_;
-    bool armed_ = false;
-    rex::VirtualKey pressed_ = rex::VirtualKey::kNone;
-};
 
 // --- Controllers --------------------------------------------------------------
 // Before the game's input system runs, controllers are polled from SDL's gamepads.
@@ -844,7 +775,6 @@ struct LauncherMenu::Impl {
     int settings_top = 0;       // the first setting shown
     std::string binding;        // the key bind waiting for a key
     float bind_wait = 0.0f;     // until the press that chose it is let go
-    KeyCapture capture;
     Music music;
     MusicChoice music_choice;
     bool volume_drag = false;     // the mouse is setting the volume on its bars
@@ -908,7 +838,6 @@ struct LauncherMenu::Impl {
     http::Worker web;
 
     ~Impl() {
-        capture.Detach();
         setup::Cancel();
 #if defined(_WIN32)
         if (picker.joinable())
@@ -1178,7 +1107,6 @@ struct LauncherMenu::Impl {
             // Hidden by Draw once the game presents: until then the title loading shows the launcher, not a blank.
             starting = true;
             pads.Close();
-            capture.Detach();
             music.Stop();
             if (on_play)
                 on_play(paths);
@@ -1362,11 +1290,11 @@ struct LauncherMenu::Impl {
             add(kInputSettings, std::size(kInputSettings));
             for (const auto &e : renut::graphics_menu::CategorizedSettings()) {
                 const std::string name = e.name;
-                if (name.rfind(kKeyPrefix, 0) != 0 || std::string(e.category) != kInputCategory)
+                if (name.rfind(renut::game::kKeyBindPrefix, 0) != 0)
                     continue;
                 const std::string full = std::string(renut::settings::kScope) + "." + name;
-                if (const rex::SettingBase *setting = FindSetting(full))
-                    settings.push_back({full, KeyLabel(*setting, name), true});
+                if (FindSetting(full))
+                    settings.push_back({full, renut::game::KeyBindLabel(name), true});
             }
         }
         settings_page = which;
@@ -1513,27 +1441,12 @@ struct LauncherMenu::Impl {
         if (bind_wait > 0.0f) {
             bind_wait -= dt;
             if (bind_wait <= 0.0f)
-                capture.Arm();
+                renut::game::StartBinding(binding.substr(binding.rfind('.') + 1));
             return true;
         }
-        const rex::VirtualKey key = capture.Take();
-        std::string name;
-        bool done = (pressed & kPadB) || key == rex::VirtualKey::kEscape;
-        if (!done && key == rex::VirtualKey::kDelete) {
-            done = true;
-            (void)REX_SETTINGS().SetText(binding, "");
-        } else if (!done && key != rex::VirtualKey::kNone) {
-            const rex::hid::IInputSystem *input = REX_INTERFACE(rex::hid::IInputSystem);
-            name = input ? input->VirtualKeyToString(key) : std::string();
-            if (!name.empty()) {
-                done = true;
-                (void)REX_SETTINGS().SetText(binding, name);
-            }
-        }
-        if (done) {
-            if (!config_path.empty())
-                (void)REX_SETTINGS().Save(config_path);
-            capture.Disarm();
+        if (pressed & kPadB)
+            renut::game::CancelBinding();
+        if (renut::game::WaitingBind().empty()) {
             binding.clear();
             bind_wait = 0.25f;
         }
@@ -2279,12 +2192,10 @@ LauncherMenu::LauncherMenu() : impl_(std::make_unique<Impl>()) {}
 LauncherMenu::~LauncherMenu() = default;
 
 void LauncherMenu::Init(const std::string &app_name, const renut::setup::Paths &defaults,
-                        const std::filesystem::path &config_path, rex::ui::IUISystem &ui, PlayFn on_play,
-                        QuitFn on_quit) {
+                        const std::filesystem::path &config_path, PlayFn on_play, QuitFn on_quit) {
     Impl &m = *impl_;
     m.app_name = app_name;
     m.config_path = config_path;
-    m.capture.Attach(ui);
     m.on_play = std::move(on_play);
     m.on_quit = std::move(on_quit);
     m.paths = setup::LoadPaths(app_name, defaults);

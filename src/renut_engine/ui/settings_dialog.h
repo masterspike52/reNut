@@ -5,6 +5,7 @@
 #include "imgui.h"
 #include "renut_engine/app/renut_settings.h"
 #include "renut_engine/game/graphics_menu.h"
+#include "renut_engine/game/keyboard_input.h"
 #include "renut_engine/gpu/overlay/overlay_ui.h"
 #include "renut_engine/online/online.h"
 #include <rexfabric/rexfabric.h>
@@ -295,6 +296,14 @@ private:
                     }
                     ImGui::EndCombo();
                 }
+            } else if (name.rfind(renut::game::kKeyBindPrefix, 0) == 0) {
+                // The bind takes the next key itself, and saves it.
+                const bool waiting = renut::game::WaitingBind() == name;
+                const std::string text = waiting ? "Press a key (Esc cancels, Delete unbinds)"
+                                                 : value.empty() ? "None" : value;
+                ImGui::Button((text + "###v").c_str(), ImVec2(-1.0f, 0.0f));
+                if (ImGui::IsItemActivated())  // on the press: a bound click's release must not start it again
+                    renut::game::StartBinding(name);
             } else {
                 char buffer[512];
                 std::snprintf(buffer, sizeof(buffer), "%s", value.c_str());

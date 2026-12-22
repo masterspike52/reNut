@@ -210,7 +210,7 @@ There's no in-game mod browser in reNut; mods are shared as zips (see
 | **F8** | Every setting (the SDK's settings window) | `ui.bind.settings` |
 | **F9** | Mods menu | `ui.bind.mods` |
 | **F10** | Node editor | `ui.bind.node_editor` |
-| **G** | The Guide (it has the Mods menu too) | `renut_key_guide` (F4 > Input) |
+| **G** | The Guide (it has the Mods menu too) | `renut_key_guide` (F4 > Key Binds) |
 
 To change F8, F9 or F10, set the key name in `renut.toml` (next to `renut.exe`) while reNut is
 closed, or in the F8 window:
@@ -223,8 +223,17 @@ node_editor = 'F10'
 ```
 
 The keyboard also plays the game (by default W A S D, Space, E, Q, R, F, C, V, Shift, Control, Tab,
-Escape, the arrow keys and the mouse buttons; see F4 > Input). Pick hotkeys for your mod that don't
+Escape, the arrow keys and the mouse buttons; see F4 > Key Binds). Pick hotkeys for your mod that don't
 clash with these.
+
+To change a game key, click it in F4 > Key Binds, in the F8 window, in the launcher's settings, or in
+the pause menu's **RENUT SETTINGS > KEY BINDS**, then press a key or a mouse button (the wheel and the
+side buttons work too). **Esc** cancels and **Delete** unbinds. If another action had that key, the
+two swap.
+
+The mouse works in the main and pause menus: point to select, left click to open or change (the left
+half of a `< value >` row steps it down), right click to go back, wheel to scroll. While the game has
+the mouse for the camera, **Esc** frees it, for example to click in the F4 or F8 window.
 
 ## What happens at startup
 

@@ -11,7 +11,10 @@
 #include "renut_engine/gpu/backend/backend.h"
 #include "renut_engine/gpu/backend/command_recorder.h"
 #include "renut_engine/gpu/backend/frame_blur.h"
+#include "renut_engine/gpu/backend/native_window.h"
+#include "renut_engine/gpu/backend/present_fit.h"
 #include "renut_engine/gpu/backend/smaa.h"
+#include "renut_engine/gpu/guest/widescreen.h"
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/render/graphics_options.h"
 #include "renut_engine/gpu/overlay/overlay_drawer.h"
@@ -88,6 +91,22 @@ FrameFit FitFrame(uint32_t out_w, uint32_t out_h, uint32_t src_w, uint32_t src_h
   fit.viewport = plume::RenderViewport((float(out_w) - w) * 0.5f, (float(out_h) - h) * 0.5f, w, h);
   return fit;
 }
+
+} // namespace
+
+bool WindowToFrame(float &x, float &y) {
+  uint32_t w = 0, h = 0;
+  if (!GetRenderWindowPixelSize(w, h) || !w || !h)
+    return false;
+  const FrameFit fit = FitFrame(w, h, GuestScreenWidth(), 720);
+  const float u = (x * float(w) - fit.viewport.x) / fit.viewport.width;
+  const float v = (y * float(h) - fit.viewport.y) / fit.viewport.height;
+  x = (u - 0.5f) * fit.visible[0] + 0.5f;
+  y = (v - 0.5f) * fit.visible[1] + 0.5f;
+  return u >= 0.0f && u <= 1.0f && v >= 0.0f && v <= 1.0f;
+}
+
+namespace {
 
 // The part of an image the output shows (scale and translate of it in the image's uv), and where it goes.
 struct ShownPart {

@@ -34,6 +34,7 @@ set(RENUT_SOURCES
 	src/renut_engine/game/water_reflection.cpp
 	src/renut_engine/game/mouse_camera.cpp
 	src/renut_engine/game/free_camera.cpp
+	src/renut_engine/game/menu_mouse.cpp
 	src/renut_engine/game/keyboard_input.cpp
 	src/renut_engine/game/custom_parts.cpp
 	src/renut_engine/game/part_classes.cpp

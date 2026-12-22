@@ -19,11 +19,14 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "renut_engine/app/renut_settings.h"
 #include "renut_engine/game/graphics_menu.h"
 #include "renut_engine/game/guest_call.h"
+#include "renut_engine/game/keyboard_input.h"
+#include "renut_engine/game/menu_mouse.h"
 
 // Hooked.
 REX_EXTERN(__imp__sub_82560958);  // DisplaySettings init
@@ -80,6 +83,7 @@ REX_IMPORT(__imp__sub_82555500, PromptB, void(u32, u32));
 REX_IMPORT(__imp__sub_82555570, PromptX, void(u32, u32));
 REX_IMPORT(__imp__sub_825555E0, PromptY, void(u32, u32));
 REX_IMPORT(__imp__sub_8258D038, PauseShowPage, void(u32, u32));
+REX_IMPORT(sub_8258D038, PauseShowTab, void(u32, u32));  // by the hook below
 REX_IMPORT(__imp__sub_8259F940, MainShowPage, void(u32, u32));
 REX_IMPORT(__imp__rex_uiSystemSfxPlayOperation, PlayUiSound, void(u32, u32));
 
@@ -145,13 +149,16 @@ constexpr uint32_t kButtonPressed = 0x82E19A34;
 constexpr uint32_t kNavigateLeft = 2;
 constexpr uint32_t kNavigateRight = 3;
 // Main menu.
+constexpr uint32_t kMainToolBar = 192;
 constexpr uint32_t kMainA = 220;
 constexpr uint32_t kMainBack = 228;
-constexpr uint32_t kMainEditing = 304;
+constexpr uint32_t kMainEditing = 304;  // kept up to date on the display and sound pages only
 constexpr uint32_t kMainDisplayPage = 352;
 constexpr uint32_t kMainState = 420;
+constexpr uint32_t kMainStateIcons = 0xFFFFFFFF;  // no page: the icon bar
 constexpr uint32_t kMainStateInfo = 2;
 constexpr uint32_t kMainStateDisplay = 5;
+constexpr uint32_t kMainStateSound = 6;
 constexpr uint32_t kMainBackKey = kKeyBack;
 
 // Text the lookup answers differently: Display Settings' name (the pause
@@ -212,8 +219,8 @@ enum class Menu { kGraphics, kRenut };
 
 // A row of the menu list.
 struct Row {
-  enum class Kind { kOption, kCommand, kCategory } kind;
-  std::string name;   // the cvar, or the category ("Nuts&Bolts/Cheats")
+  enum class Kind { kOption, kCommand, kCategory, kBind } kind;
+  std::string name;   // the cvar (kBind: a key bind's), or the category ("Nuts&Bolts/Cheats")
   std::string label;  // as shown, before the value
 };
 
@@ -243,6 +250,11 @@ bool g_back_requested = false;
 // Left / right on the reNut tab's list: the tab to step to (-1, 1), which
 // the pause's update shows.
 int g_tab_step = 0;
+// Left / right on a category's page: the way to step its selected setting,
+// which the pause's update does.
+int g_option_step = 0;
+// The key bind the rows say is waiting for its key.
+std::string g_waiting_shown;
 // The pause's updates so far, and the one A last changed a row in: one A
 // comes as the list's press and as the page's aButton's, and counts once.
 uint32_t g_pause_updates = 0;
@@ -363,33 +375,34 @@ constexpr renut::graphics_menu::CategorizedSetting kCategorized[] = {
     {"renut_threaded_recording", "Nuts&Bolts/Graphics"},
     {"renut_shader_capture_dir", "Nuts&Bolts/Graphics"},
     {"renut_keyboard", "Nuts&Bolts/Input"},
-    {"renut_key_forward", "Nuts&Bolts/Input"},
-    {"renut_key_back", "Nuts&Bolts/Input"},
-    {"renut_key_left", "Nuts&Bolts/Input"},
-    {"renut_key_right", "Nuts&Bolts/Input"},
-    {"renut_key_walk", "Nuts&Bolts/Input"},
-    {"renut_key_a", "Nuts&Bolts/Input"},
-    {"renut_key_b", "Nuts&Bolts/Input"},
-    {"renut_key_x", "Nuts&Bolts/Input"},
-    {"renut_key_y", "Nuts&Bolts/Input"},
-    {"renut_key_lb", "Nuts&Bolts/Input"},
-    {"renut_key_rb", "Nuts&Bolts/Input"},
-    {"renut_key_lt", "Nuts&Bolts/Input"},
-    {"renut_key_rt", "Nuts&Bolts/Input"},
-    {"renut_key_start", "Nuts&Bolts/Input"},
-    {"renut_key_back_button", "Nuts&Bolts/Input"},
-    {"renut_key_ls", "Nuts&Bolts/Input"},
-    {"renut_key_rs", "Nuts&Bolts/Input"},
-    {"renut_key_dpad_up", "Nuts&Bolts/Input"},
-    {"renut_key_dpad_down", "Nuts&Bolts/Input"},
-    {"renut_key_dpad_left", "Nuts&Bolts/Input"},
-    {"renut_key_dpad_right", "Nuts&Bolts/Input"},
-    {"renut_key_guide", "Nuts&Bolts/Input"},
     {"renut_free_camera", "Nuts&Bolts/Input"},
     {"renut_mouse_camera", "Nuts&Bolts/Input"},
     {"renut_mouse_sensitivity", "Nuts&Bolts/Input"},
     {"renut_mouse_invert_y", "Nuts&Bolts/Input"},
     {"renut_disable_extra_controllers", "Nuts&Bolts/Input"},
+    {"renut_key_forward", "Nuts&Bolts/Key Binds"},
+    {"renut_key_back", "Nuts&Bolts/Key Binds"},
+    {"renut_key_left", "Nuts&Bolts/Key Binds"},
+    {"renut_key_right", "Nuts&Bolts/Key Binds"},
+    {"renut_key_walk", "Nuts&Bolts/Key Binds"},
+    {"renut_key_a", "Nuts&Bolts/Key Binds"},
+    {"renut_key_b", "Nuts&Bolts/Key Binds"},
+    {"renut_key_x", "Nuts&Bolts/Key Binds"},
+    {"renut_key_y", "Nuts&Bolts/Key Binds"},
+    {"renut_key_lb", "Nuts&Bolts/Key Binds"},
+    {"renut_key_rb", "Nuts&Bolts/Key Binds"},
+    {"renut_key_lt", "Nuts&Bolts/Key Binds"},
+    {"renut_key_rt", "Nuts&Bolts/Key Binds"},
+    {"renut_key_start", "Nuts&Bolts/Key Binds"},
+    {"renut_key_back_button", "Nuts&Bolts/Key Binds"},
+    {"renut_key_ls", "Nuts&Bolts/Key Binds"},
+    {"renut_key_rs", "Nuts&Bolts/Key Binds"},
+    {"renut_key_dpad_up", "Nuts&Bolts/Key Binds"},
+    {"renut_key_dpad_down", "Nuts&Bolts/Key Binds"},
+    {"renut_key_dpad_left", "Nuts&Bolts/Key Binds"},
+    {"renut_key_dpad_right", "Nuts&Bolts/Key Binds"},
+    {"renut_key_guide", "Nuts&Bolts/Key Binds"},
+    {"renut_reset_keys", "Nuts&Bolts/Key Binds"},
     {"menu_background_color", "Nuts&Bolts/Menus"},
     {"renut_title_logo", "Nuts&Bolts/Menus"},
     {"renut_mods", "Nuts&Bolts/Mods"},
@@ -474,14 +487,18 @@ std::vector<Row> RenutRows(const std::string &category) {
     if (entry_category.rfind(kCategoryPrefix, 0) != 0 || entry_category == kGraphicsCategory)
       continue;
     const bool command = IsCommand(name);
-    if (!command) {
+    const bool bind = !command && name.rfind(renut::game::kKeyBindPrefix, 0) == 0;
+    if (!command && !bind) {
       const rex::SettingBase *setting = FindSetting(name);
       if (!setting || !PadEditable(*setting))
         continue;
     }
     if (!category.empty()) {
       if (entry_category == category)
-        rows.push_back({command ? Row::Kind::kCommand : Row::Kind::kOption, name, CvarLabel(name)});
+        rows.push_back({bind      ? Row::Kind::kBind
+                        : command ? Row::Kind::kCommand
+                                  : Row::Kind::kOption,
+                        name, bind ? renut::game::KeyBindLabel(name) : CvarLabel(name)});
       continue;
     }
     if (std::none_of(rows.begin(), rows.end(), [&](const Row &row) { return row.name == entry_category; }))
@@ -496,9 +513,11 @@ std::vector<Row> RenutRows(const std::string &category) {
   return rows;
 }
 
-// "RESOLUTION: 1080P", "CHEATS", "STOPNSWAP".
+// "RESOLUTION: 1080P", "MOUSE SENSITIVITY: < 0.3 >", "MOVE FORWARD: W", "CHEATS", "STOPNSWAP".
 std::string RowText(const Row &row) {
-  if (row.kind != Row::Kind::kOption)
+  if (row.kind == Row::Kind::kBind && row.name == renut::game::WaitingBind())
+    return row.label + ": PRESS A KEY";
+  if (row.kind != Row::Kind::kOption && row.kind != Row::Kind::kBind)
     return Upper(row.label);
   const rex::SettingBase *setting = FindSetting(row.name);
   if (!setting)
@@ -506,26 +525,33 @@ std::string RowText(const Row &row) {
   std::string value = setting->GetText();
   if (setting->GetType() == rex::SettingType::kBool)
     value = value == "true" || value == "1" ? "On" : "Off";
+  else if (row.kind == Row::Kind::kBind && value.empty())
+    value = "None";
+  if (setting->GetType() == rex::SettingType::kF64) {
+    char number[32];
+    std::snprintf(number, sizeof(number), "%g", std::atof(value.c_str()));
+    value = number;
+  }
+  if (IsRanged(*setting))
+    value = "< " + value + " >";
   std::string text = row.label + ": " + value;
   if (setting->GetConstraints().mode == rex::SettingMode::kRequiresRestart)
     text += " (restart)";
   return Upper(text);
 }
 
-// A ranged number's next value: a twentieth of its range a step (whole
-// numbers at least 1), kept in the range.
+// A ranged number's next value: a twentieth of its range a step for a whole number
+// (at least 1), 0.05 for another, as the launcher steps them; kept in the range.
 std::string StepNumber(const rex::SettingBase &setting, const std::string &current, int dir) {
   const double lo = *setting.GetConstraints().min;
   const double hi = *setting.GetConstraints().max;
   const bool whole = setting.GetType() != rex::SettingType::kF64;
-  double step = (hi - lo) / 20.0;
-  if (whole)
-    step = std::max(1.0, std::round(step));
+  const double step = whole ? std::max(1.0, std::round((hi - lo) / 20.0)) : 0.05;
   const double value = std::clamp(std::atof(current.c_str()) + dir * step, lo, hi);
   if (whole)
     return std::to_string(int64_t(std::llround(value)));
   char text[32];
-  std::snprintf(text, sizeof(text), "%g", value);
+  std::snprintf(text, sizeof(text), "%g", std::round(value * 100.0) / 100.0);
   return text;
 }
 
@@ -818,6 +844,9 @@ void SetUpPage(PPCContext &ctx, uint8_t *base, uint32_t page) {
   g_exit_requested = false;
   g_back_requested = false;
   g_tab_step = 0;
+  g_option_step = 0;
+  renut::game::CancelBinding();
+  g_waiting_shown.clear();
   const bool renut = g_menu == Menu::kRenut;
   const bool categories = renut && g_category.empty();
   g_rows = renut ? RenutRows(g_category) : GraphicsRows();
@@ -861,6 +890,8 @@ void ForgetRenutPage() {
   g_category_return.clear();
   g_back_requested = false;
   g_tab_step = 0;
+  g_option_step = 0;
+  renut::game::CancelBinding();
 }
 
 // The reNut tab shows a category's page, or with "" the categories again with
@@ -902,6 +933,18 @@ void StepRenutTab(PPCContext &ctx, uint8_t *base, uint32_t pause, int step) {
   XuiContainerSetCurSel(f, base, bar, uint32_t(to));
   ForgetRenutPage();
   PauseShowPage(f, base, pause, type);
+}
+
+// Shows the clicked tab of the pause's tab bar, the reNut one too.
+void ShowTab(PPCContext &ctx, uint8_t *base, uint32_t pause, uint32_t tab) {
+  Guest g(ctx, base);
+  auto &f = g.ctx();
+  const uint32_t bar = Load32(base, pause + kPauseToolBar);
+  if (tab >= std::min(Load32(base, kPauseTabCount), kPauseTabSlots) || Load32(base, pause + kPauseBusy) ||
+      tab == XuiContainerGetCurSel(f, base, bar))
+    return;
+  XuiContainerSetCurSel(f, base, bar, tab);
+  PauseShowTab(f, base, pause, Load32(base, kPauseTabs + 4 * tab));
 }
 
 void OpenGraphics(PPCContext &ctx, uint8_t *base, Host host, uint32_t host_object) {
@@ -946,6 +989,25 @@ void ExitGraphics(PPCContext &ctx, uint8_t *base) {
   }
 }
 
+// Updates one row in place (remaking the rows loses the scrolling): its record
+// and, when on screen, its control.
+void RefreshRow(Guest &g, uint8_t *base, uint32_t index) {
+  auto &f = g.ctx();
+  const uint32_t handle = Load32(base, g_info_list + kListHandle);
+  const uint32_t rows = Load32(base, g_info_list + kListRows);
+  const uint32_t row = Load32(base, rows + 4) + Load16(base, rows) * index;
+  WriteRowText(base, row, RowText(g_rows[index]));
+  if (const uint32_t control = XuiContainerGetItemControl(f, base, handle, index))
+    XuiControlSetText(f, base, control, row + 8);
+}
+
+void RefreshRows(PPCContext &ctx, uint8_t *base) {
+  for (uint32_t i = 0; i < g_rows.size(); ++i) {
+    Guest g(ctx, base);
+    RefreshRow(g, base, i);
+  }
+}
+
 void ChangeOption(PPCContext &ctx, uint8_t *base, uint32_t page, int dir) {
   Guest g(ctx, base);
   auto &f = g.ctx();
@@ -956,21 +1018,50 @@ void ChangeOption(PPCContext &ctx, uint8_t *base, uint32_t page, int dir) {
   if (target.kind == Row::Kind::kCategory)
     return;  // the pause's A opens it (the sub_8258C948 hook)
   if (target.kind == Row::Kind::kCommand) {
-    if (dir > 0 && RunCommand(target.name))
+    if (dir > 0 && RunCommand(target.name)) {
       PlayUiSound(f, base, kSounds, 0);
+      RefreshRows(ctx, base);  // it may have changed the settings shown
+    }
+    return;
+  }
+  if (target.kind == Row::Kind::kBind) {
+    if (dir > 0) {
+      PlayUiSound(f, base, kSounds, 0);
+      renut::game::StartBinding(target.name);  // the pause's update shows it
+    }
     return;
   }
   if (!StepOption(target.name, dir))
     return;
   PlayUiSound(f, base, kSounds, 2);
-  // Updates only this row in place (remaking the rows loses the scrolling): its
-  // record and, when on screen, its control.
-  const uint32_t handle = Load32(base, g_info_list + kListHandle);
-  const uint32_t rows = Load32(base, g_info_list + kListRows);
-  const uint32_t row = Load32(base, rows + 4) + Load16(base, rows) * selected;
-  WriteRowText(base, row, RowText(target));
-  if (const uint32_t control = XuiContainerGetItemControl(f, base, handle, selected))
-    XuiControlSetText(f, base, control, row + 8);
+  RefreshRow(g, base, selected);
+}
+
+// The mouse on a host's menu: the cursor selects, a click presses the row as A
+// does. On a ranged number's left half a click steps it down.
+void UpdateMouse(PPCContext &ctx, uint8_t *base, Host where, uint32_t host, bool editing, uint32_t tabs) {
+  using Kind = renut::game::MenuClick::Kind;
+  const renut::game::MenuClick click = renut::game::UpdateMenuMouse(ctx, base, host, editing, tabs);
+  if (click.kind == Kind::kNone)
+    return;
+  if (click.kind == Kind::kTab && where == Host::kPause) {
+    ShowTab(ctx, base, host, click.index);
+    return;
+  }
+  if (click.kind == Kind::kTab) {  // A opens the main menu's selected icon
+    Guest g(ctx, base);
+    XuiContainerSetCurSel(g.ctx(), base, click.list, click.index);
+  }
+  if (click.kind == Kind::kRow && click.left_half && g_info_page && g_host_object == host &&
+      click.list == Load32(base, g_info_page + kInfoMenuList) && click.index < g_rows.size() &&
+      g_rows[click.index].kind == Row::Kind::kOption) {
+    const rex::SettingBase *setting = FindSetting(g_rows[click.index].name);
+    if (setting && IsRanged(*setting)) {
+      ChangeOption(ctx, base, g_info_page, -1);
+      return;
+    }
+  }
+  renut::game::PressMenuA();
 }
 
 }  // namespace
@@ -1138,6 +1229,12 @@ REX_HOOK_RAW(sub_8258C948) {
 // for once the button is released, and refocuses the reNut page's list.
 REX_HOOK_RAW(sub_8258C7C0) {
   ++g_pause_updates;
+  const uint32_t pause = ctx.r3.u32;
+  // GRAPHICS and a category's page keep the tabs from the mouse, as from the pad.
+  const bool own_page = g_info_page && g_host == Host::kPause && g_host_object == pause;
+  const bool sub_page = own_page && (g_menu == Menu::kGraphics || !g_category.empty());
+  UpdateMouse(ctx, base, Host::kPause, pause, Load32(base, pause + kPauseEditing) != 0,
+              sub_page ? 0 : Load32(base, pause + kPauseToolBar));
   if (g_info_page && g_host == Host::kPause && g_host_object == ctx.r3.u32) {
     if (g_menu == Menu::kGraphics) {
       if (g_exit_requested)
@@ -1162,6 +1259,13 @@ REX_HOOK_RAW(sub_8258C7C0) {
       const int step = g_tab_step;
       g_tab_step = 0;
       StepRenutTab(ctx, base, ctx.r3.u32, step);
+    } else if (const int step = std::exchange(g_option_step, 0)) {
+      ChangeOption(ctx, base, g_info_page, step);
+    }
+    // A bind started waiting, or got its key (another's may have changed with it).
+    if (std::string waiting = renut::game::WaitingBind(); g_info_page && waiting != g_waiting_shown) {
+      g_waiting_shown = std::move(waiting);
+      RefreshRows(ctx, base);
     }
   }
   __imp__sub_8258C7C0(ctx, base);
@@ -1221,15 +1325,16 @@ REX_HOOK_RAW(sub_825A0458) {
 }
 
 // A page's navigation: down from brightness goes to (disabled) contrast, not
-// GRAPHICS; on the reNut tab left / right queue a tab change instead.
+// GRAPHICS; on the reNut tab left / right queue a tab change instead, or on a
+// category's page a step of the selected setting.
 REX_HOOK_RAW(sub_823B33E8) {
   const uint32_t page = ctx.r3.u32;
   const uint32_t navigate = ctx.r4.u32;
   const uint32_t handled = ctx.r5.u32;
-  if (page && page == g_info_page && g_menu == Menu::kRenut && g_category.empty() && navigate && handled) {
+  if (page && page == g_info_page && g_menu == Menu::kRenut && navigate && handled) {
     const uint32_t direction = Load32(base, navigate);
     if (direction == kNavigateLeft || direction == kNavigateRight) {
-      g_tab_step = direction == kNavigateLeft ? -1 : 1;
+      (g_category.empty() ? g_tab_step : g_option_step) = direction == kNavigateLeft ? -1 : 1;
       Store32(base, navigate + 8, 0);
       Store32(base, navigate + 12, 1);  // stay
       Store32(base, handled, 1);
@@ -1270,6 +1375,10 @@ REX_HOOK_RAW(sub_825D7F28) {
 
 REX_HOOK_RAW(sub_8259FDA8) {
   const uint32_t menu = ctx.r3.u32;
+  const uint32_t state = Load32(base, menu + kMainState);
+  UpdateMouse(ctx, base, Host::kMain, menu,
+              (state == kMainStateDisplay || state == kMainStateSound) && Load32(base, menu + kMainEditing),
+              state == kMainStateIcons ? Load32(base, menu + kMainToolBar) : 0);
   if (g_menu == Menu::kGraphics && g_host == Host::kMain && g_host_object == menu) {
     if (g_exit_requested && g_info_page)
       ExitGraphics(ctx, base);

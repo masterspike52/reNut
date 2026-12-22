@@ -1,10 +1,14 @@
 #include "renut_engine/game/keyboard_input.h"
 
+#include <rex/console_command.h>
 #include <rex/hid/input_system.h>
 #include <rex/input_keys.h>
 #include <rex/module.h>
+#include <rex/path_settings.h>
 #include <rex/ppc/hook.h>
+#include <rex/result.h>
 #include <rex/setting.h>
+#include <rex/settings_registry.h>
 #include <rex/types.h>
 #include <rex/ui/ui_event.h>
 #include <rex/ui/ui_system.h>
@@ -12,6 +16,7 @@
 
 #include <atomic>
 #include <bitset>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -25,6 +30,8 @@
 #include <rexglue_guide/guide.h>
 
 #include "renut_engine/app/renut_settings.h"
+#include "renut_engine/game/button_pulses.h"
+#include "renut_engine/game/menu_mouse.h"
 #include "renut_engine/game/mouse_camera.h"
 #include "renut_engine/game/vehicle_drivers.h"
 #include "renut_engine/gpu/overlay/overlay_ui.h"
@@ -33,13 +40,15 @@ REX_EXTERN(__imp__sub_821CB628);  // padStatePush
 
 namespace {
 
+void ResetBinds();
+
 struct KeyboardSettings final : rex::SettingOwner {
   KeyboardSettings() : rex::SettingOwner(renut::settings::kScope) { renut::settings::Add(*this); }
   REX_SETTING(bool, renut_keyboard, false,
               "Bound keys and mouse buttons (with the mouse captured) play player 1's "
               "controller: every action, alongside the controller. Binds are key names: "
               "A-Z, 0-9, F1-F24, Space, Return, Escape, Tab, Shift, Control, Alt, "
-              "Left/Right/Up/Down, LMB/RMB/MMB, Numpad0-9, ... Empty unbinds.");
+              "Left/Right/Up/Down, LMB/RMB/MMB, Mouse4/Mouse5, WheelUp/WheelDown, Numpad0-9, ... Empty unbinds.");
   REX_SETTING(std::string, renut_key_forward, "W", "Move forward (left stick up).");
   REX_SETTING(std::string, renut_key_back, "S", "Move back (left stick down).");
   REX_SETTING(std::string, renut_key_left, "A", "Move left (left stick left).");
@@ -63,6 +72,10 @@ struct KeyboardSettings final : rex::SettingOwner {
   REX_SETTING(std::string, renut_key_dpad_right, "Right", "D-pad right.");
   REX_SETTING(std::string, renut_key_guide, "G",
               "Controller Guide button: opens the Guide (RexLiveless) for player 1.");
+  REX_COMMAND(renut_reset_keys, "Puts every key bind back to its default.", [](std::string_view) {
+    ResetBinds();
+    return rex::Ok();
+  });
 };
 KeyboardSettings &g_keys = *new KeyboardSettings();  // never freed, registered by RenutApp::OnConfigure
 
@@ -94,13 +107,14 @@ constexpr uint32_t kDpadUp = 0x0001, kDpadDown = 0x0002, kDpadLeft = 0x0004,
 constexpr uint32_t kMoveForward = 1, kMoveBack = 2, kMoveLeft = 4, kMoveRight = 8, kMoveWalk = 16;
 
 struct Bind {
+  const char *name;
   std::string (*key)();
   uint32_t buttons;  // pad buttons
   uint32_t move;     // movement keys
 };
 
 #define RENUT_BIND(cvar, buttons, move) \
-  Bind{[]() -> std::string { return g_keys.cvar.Get(); }, buttons, move}
+  Bind{#cvar, []() -> std::string { return g_keys.cvar.Get(); }, buttons, move}
 
 const Bind kBinds[] = {
     RENUT_BIND(renut_key_forward, 0, kMoveForward),
@@ -124,6 +138,7 @@ const Bind kBinds[] = {
     RENUT_BIND(renut_key_dpad_down, kDpadDown, 0),
     RENUT_BIND(renut_key_dpad_left, kDpadLeft, 0),
     RENUT_BIND(renut_key_dpad_right, kDpadRight, 0),
+    RENUT_BIND(renut_key_guide, 0, 0),  // the Guide's own (UpdateGuide)
 };
 
 #undef RENUT_BIND
@@ -131,6 +146,66 @@ const Bind kBinds[] = {
 // What the held keys play, set on the UI thread, read by the game thread.
 std::atomic<uint32_t> g_buttons{0};
 std::atomic<uint32_t> g_move{0};
+// What turns of a bound wheel play.
+renut::game::ButtonPulses g_wheel_pulses;
+
+// The bind waiting for a key, and whether a game menu asked (gone with the menu).
+std::mutex g_binding_mutex;
+std::string g_binding;
+bool g_binding_in_menu = false;
+std::chrono::steady_clock::time_point g_binding_taken;
+
+std::string FullName(const std::string &name) {
+  return std::string(renut::settings::kScope) + "." + name;
+}
+
+void SaveSettings() {
+  if (const auto path = REX_PATHS().config_file.Get(); !path.empty())
+    (void)REX_SETTINGS().Save(path);
+}
+
+void ResetBinds() {
+  for (const Bind &bind : kBinds)
+    (void)REX_SETTINGS().Reset(FullName(bind.name));
+  SaveSettings();
+}
+
+// Gives the waiting bind the key. False when none waits, so the key is the game's.
+bool TakeBinding(rex::hid::IInputSystem *input, rex::VirtualKey key) {
+  std::string name;
+  {
+    std::lock_guard lock(g_binding_mutex);
+    if (g_binding.empty())
+      return false;
+    if (g_binding_in_menu && !renut::game::MenuOpen()) {
+      g_binding.clear();
+      return false;
+    }
+    name = g_binding;
+  }
+  const bool unbind = key == rex::VirtualKey::kDelete;
+  const std::string text = input && !unbind ? input->VirtualKeyToString(key) : std::string();
+  if (key != rex::VirtualKey::kEscape) {
+    if (text.empty() && !unbind)
+      return true;  // a key without a name: still waiting
+    const Bind *target = nullptr;
+    for (const Bind &bind : kBinds)
+      if (name == bind.name)
+        target = &bind;
+    if (target) {
+      const std::string old = target->key();
+      for (const Bind &bind : kBinds)
+        if (!unbind && &bind != target && ParseKey(input, bind.key()) == key)
+          (void)REX_SETTINGS().SetText(FullName(bind.name), old);
+      (void)REX_SETTINGS().SetText(FullName(name), text);
+      SaveSettings();
+    }
+  }
+  std::lock_guard lock(g_binding_mutex);
+  g_binding.clear();
+  g_binding_taken = std::chrono::steady_clock::now();
+  return true;
+}
 // Every key's state by virtual key, for mods (rex.input).
 std::atomic<bool> g_key_down[256];
 // For mods: the mouse buttons (left, right, middle, side 1, side 2) whether or not the mouse is
@@ -194,15 +269,29 @@ public:
   void OnInputEvent(rex::InputEvent &e) override {
     using Type = rex::InputEvent::Type;
     switch (e.type) {
-    case Type::kKeyDown: Set(e.key, true); break;
+    case Type::kKeyDown:
+      // A repeat is of a key taken already, by the binds or a bind waiting for one.
+      if (e.repeat)
+        break;
+      if (TakeBinding(input_, e.key))
+        e.handled = true;  // not a hotkey's too
+      else
+        Set(e.key, true);
+      break;
     case Type::kKeyUp: Set(e.key, false); break;
     // Before the mouse camera's listener: the click that captures the mouse
     // finds it free, and plays nothing.
     case Type::kButtonDown:
       Cursor(e);
+      if (TakeBinding(input_, MouseKey(e.button))) {
+        e.handled = true;
+        break;
+      }
       ModButton(e.button, true);
       if (renut::game::MouseCaptured())
         Set(MouseKey(e.button), true);
+      else
+        MenuMouse(e);
       break;
     case Type::kButtonUp:
       Cursor(e);
@@ -213,7 +302,20 @@ public:
       Cursor(e);
       g_mouse_dx.fetch_add(int32_t(std::lround(e.dx)), std::memory_order_relaxed);
       g_mouse_dy.fetch_add(int32_t(std::lround(e.dy)), std::memory_order_relaxed);
+      MenuMouse(e);
       break;
+    case Type::kWheel: {
+      if (e.scroll_y == 0.0f)
+        break;
+      const rex::VirtualKey key = e.scroll_y > 0.0f ? rex::VirtualKey::kWheelUp : rex::VirtualKey::kWheelDown;
+      if (TakeBinding(input_, key))
+        break;
+      if (renut::game::MouseCaptured())
+        Wheel(key, e.scroll_y);
+      else
+        MenuMouse(e);
+      break;
+    }
     default: break;
     }
   }
@@ -233,6 +335,26 @@ public:
   }
 
 private:
+  // The mouse as the game menus' cursor, while it is free and no window has it.
+  static void MenuMouse(const rex::InputEvent &e) {
+    if (renut::game::MenuOpen() && !renut::game::MouseCaptured() && !renut::gpu::overlay::WantsCursor() &&
+        !rexglue_guide::IsOpen())
+      renut::game::MenuMouseEvent(e);
+  }
+
+  // A press of the wheel's bound buttons for each detent (movement keys and the Guide don't take the wheel).
+  void Wheel(rex::VirtualKey key, float turn) {
+    if (wheel_ * turn < 0.0f)
+      wheel_ = 0.0f;
+    wheel_ += turn;
+    uint32_t buttons = 0;
+    for (const Bind &bind : kBinds)
+      if (bind.buttons && ParseKey(input_, bind.key()) == key)
+        buttons |= bind.buttons;
+    for (; std::fabs(wheel_) >= 1.0f; wheel_ -= std::copysign(1.0f, wheel_))
+      g_wheel_pulses.Add(buttons);
+  }
+
   static rex::VirtualKey MouseKey(rex::MouseButton button) {
     switch (button) {
     case rex::MouseButton::kLeft: return rex::VirtualKey::kLButton;
@@ -326,6 +448,7 @@ private:
   rex::hid::IInputSystem *input_ = nullptr;
   rex::ScopeGuard guard_;
   std::bitset<256> held_;
+  float wheel_ = 0.0f;  // part of a detent
 };
 
 KeyboardListener &g_listener = *new KeyboardListener();  // never freed: no listener removal at exit
@@ -357,11 +480,16 @@ uint32_t PortOfRecord(const uint8_t *base, uint32_t record) {
 // their edges.
 uint32_t g_previous[kPorts] = {};
 
-// Whether the keys play now: renut_keyboard on, and no overlay window nor the
-// Guide (RexLiveless) taking them.
+// Whether the keys play now: renut_keyboard on, and no overlay window, the
+// Guide (RexLiveless) nor a bind waiting for a key taking them.
 bool KeysActive() {
-  return g_keys.renut_keyboard.Get() && !renut::gpu::overlay::WantsCursor() &&
+  return renut::game::WaitingBind().empty() && g_keys.renut_keyboard.Get() && !renut::gpu::overlay::WantsCursor() &&
          !rexglue_guide::IsOpen();
+}
+
+// The buttons the keys and the wheel hold.
+uint32_t HeldButtons() {
+  return g_buttons.load(std::memory_order_relaxed) | g_wheel_pulses.Now();
 }
 
 // --- Keystrokes (XUI menus) -------------------------------------------------
@@ -427,7 +555,7 @@ void DetachKeyboard() {
 
 bool NextKeystroke(uint16_t &virtual_key, uint16_t &flags) {
   const bool active = KeysActive();
-  const uint32_t buttons = active ? g_buttons.load(std::memory_order_relaxed) : 0;
+  const uint32_t buttons = (active ? HeldButtons() : 0) | MenuMouseButtons();
   const uint32_t move = active ? g_move.load(std::memory_order_relaxed) : 0;
   const auto now = std::chrono::steady_clock::now();
   // Presses and releases first, then the earliest due repeat.
@@ -455,7 +583,51 @@ bool NextKeystroke(uint16_t &virtual_key, uint16_t &flags) {
 }
 
 uint32_t KeyboardButtons() {
-  return KeysActive() ? g_buttons.load(std::memory_order_relaxed) & 0xFFFF : 0;
+  return KeysActive() ? HeldButtons() & 0xFFFF : 0;
+}
+
+std::vector<std::string> KeyBindNames() {
+  std::vector<std::string> names;
+  for (const Bind &bind : kBinds)
+    names.emplace_back(bind.name);
+  return names;
+}
+
+std::string KeyBindLabel(const std::string &name) {
+  const std::string fallback = name.substr(sizeof(kKeyBindPrefix) - 1);
+  std::string label = fallback;
+  // From its description: "Controller left bumper." is LEFT BUMPER, "Move forward (left stick up)." MOVE FORWARD.
+  if (const auto found = REX_SETTINGS().Find(FullName(name)); found && name != "renut_key_walk") {
+    const std::string &help = (*found)->GetHelp();
+    label = help.substr(0, help.find_first_of(".:("));
+    if (label.rfind("Controller ", 0) == 0)
+      label = label.substr(11);
+    while (!label.empty() && label.back() == ' ')
+      label.pop_back();
+    if (label.empty())
+      label = fallback;
+  }
+  for (char &c : label)
+    c = char(std::toupper(static_cast<unsigned char>(c)));
+  return label;
+}
+
+void StartBinding(const std::string &name) {
+  std::lock_guard lock(g_binding_mutex);
+  if (std::chrono::steady_clock::now() - g_binding_taken < std::chrono::milliseconds(200))
+    return;
+  g_binding = name;
+  g_binding_in_menu = MenuOpen();
+}
+
+void CancelBinding() {
+  std::lock_guard lock(g_binding_mutex);
+  g_binding.clear();
+}
+
+std::string WaitingBind() {
+  std::lock_guard lock(g_binding_mutex);
+  return g_binding;
 }
 
 bool HeldPadEntry(uint32_t port, uint8_t (&entry)[40]) {
@@ -534,7 +706,7 @@ REX_HOOK_RAW(sub_821CB628) {
   // Only the keyboard's port plays the keys; keys still held when it changes
   // (player 1 joins on another port) are let go on the old one.
   const bool keyboard_port = active && port == KeyboardPort(base);
-  const uint32_t buttons = keyboard_port ? g_buttons.load(std::memory_order_relaxed) : 0;
+  const uint32_t buttons = keyboard_port ? HeldButtons() : 0;
   const uint32_t move = keyboard_port ? g_move.load(std::memory_order_relaxed) : 0;
   uint32_t &previous = g_previous[port];
   if (!buttons && !(move & ~kMoveWalk) && !previous) {
