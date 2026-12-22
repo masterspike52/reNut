@@ -526,7 +526,7 @@ private:
 constexpr const char kMusicFile[] = "launcher.cfg";
 
 struct MusicChoice {
-    bool on = true;
+    bool on = false;
     double volume = 1.0;
 };
 
@@ -542,7 +542,7 @@ MusicChoice LoadMusicChoice() {
             continue;
         const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
         if (key == "music")
-            choice.on = value != "off";
+            choice.on = value == "on";
         else if (key == "volume")
             choice.volume = std::clamp(std::atof(value.c_str()), 0.0, 1.0);
     }
