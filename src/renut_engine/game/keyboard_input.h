@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace rex::ui {
 class IUISystem;
@@ -21,6 +23,21 @@ bool NextKeystroke(uint16_t &virtual_key, uint16_t &flags);
 // Any thread: the XINPUT_GAMEPAD wButtons the bound keys hold now, 0 while the
 // keys are inactive.
 uint32_t KeyboardButtons();
+
+// The key binds are the settings whose old cvar name starts with this.
+inline constexpr const char kKeyBindPrefix[] = "renut_key_";
+// Every key bind's setting, by its old cvar name.
+std::vector<std::string> KeyBindNames();
+// A bind's name for a menu: "MOVE FORWARD", "LEFT BUMPER".
+std::string KeyBindLabel(const std::string &name);
+
+// Any thread: the next key, mouse button or wheel turn in the window becomes bind 'name''s ("renut_key_a") and
+// is saved, and nothing else gets it; a bind that had it takes this one's old key. Escape cancels, Delete unbinds.
+// Ignored just after a bind took its key: that click or key, on the bind's own button, would start it again.
+void StartBinding(const std::string &name);
+void CancelBinding();
+// The bind waiting for its key, or "".
+std::string WaitingBind();
 
 // Before rexfabric::Start: gives Lua mods' rex.input the window's keys, whether
 // or not renut_keyboard is on. Keys count while no overlay window or the Guide is up.

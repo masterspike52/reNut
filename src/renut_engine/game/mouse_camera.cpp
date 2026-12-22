@@ -18,6 +18,7 @@
 #include <rexglue_guide/guide.h>
 
 #include "renut_engine/app/renut_settings.h"
+#include "renut_engine/game/menu_mouse.h"
 #include "renut_engine/game/vehicle_drivers.h"
 #include "renut_engine/gpu/overlay/overlay_ui.h"
 
@@ -32,8 +33,8 @@ struct MouseCameraSettings final : rex::SettingOwner {
   MouseCameraSettings() : rex::SettingOwner(renut::settings::kScope) { renut::settings::Add(*this); }
   REX_SETTING(bool, renut_mouse_camera, false,
               "The mouse turns the camera directly in every camera mode, with no deadzone "
-              "or stick response curve. Click the game window to capture the mouse; Esc "
-              "releases it.");
+              "or stick response curve. Click the game window to capture the mouse; Esc or a "
+              "game menu releases it, until the menu closes.");
   REX_SETTING(f64, renut_mouse_sensitivity, 1.0,
               "How far the camera turns per mouse movement (renut_mouse_camera).", rex::Range{0.05, 10.0});
   REX_SETTING(bool, renut_mouse_invert_y, false, "Moving the mouse up looks down (renut_mouse_camera).");
@@ -73,7 +74,7 @@ float g_motion_x = 0.0f, g_motion_y = 0.0f;
 // Whether the mouse is captured; the camera update reads it.
 std::atomic<bool> g_captured{false};
 
-// Captures the mouse on a left click in the game window (UI thread); Esc, focus
+// Captures the mouse on a left click in the game window (UI thread); Esc, a game menu, focus
 // loss, an overlay needing the cursor or renut_mouse_camera off releases it.
 class MouseCapture : public rex::ui::IUIEventListener {
 public:
@@ -98,15 +99,26 @@ public:
     using Type = rex::InputEvent::Type;
     switch (e.type) {
     case Type::kButtonDown:
-      if (!g_captured.load(std::memory_order_relaxed) && g_mouse.renut_mouse_camera.Get() &&
-          e.button == rex::MouseButton::kLeft && ui_->IsFocused() &&
+      if (!e.handled && !g_captured.load(std::memory_order_relaxed) && g_mouse.renut_mouse_camera.Get() &&
+          e.button == rex::MouseButton::kLeft && ui_->IsFocused() && !renut::game::MenuOpen() &&
           !renut::gpu::overlay::WantsCursor() && !rexglue_guide::IsOpen()) {
         Capture();
       }
       break;
     case Type::kMotion: {
-      if (!g_captured.load(std::memory_order_relaxed))
+      if (!g_captured.load(std::memory_order_relaxed)) {
+        // The menu that freed the mouse has closed: the camera has it again.
+        if (resume_ && !renut::game::MenuOpen() && renut::game::MenuCount() >= resume_after_ &&
+            g_mouse.renut_mouse_camera.Get() && ui_->IsFocused() && !renut::gpu::overlay::WantsCursor() &&
+            !rexglue_guide::IsOpen())
+          Capture();
         return;
+      }
+      if (renut::game::MenuOpen()) {
+        ResumeAfter(renut::game::MenuCount());
+        Release();
+        return;
+      }
       // The Guide takes the mouse too: the cursor comes back for it.
       if (!g_mouse.renut_mouse_camera.Get() || renut::gpu::overlay::WantsCursor() ||
           rexglue_guide::IsOpen()) {
@@ -119,8 +131,11 @@ public:
       break;
     }
     case Type::kKeyDown:
-      if (e.key == rex::VirtualKey::kEscape)
+      if (!e.handled && e.key == rex::VirtualKey::kEscape && g_captured.load(std::memory_order_relaxed)) {
+        // Escape is Start too: the mouse comes back after the menu it opens, if it does.
+        ResumeAfter(renut::game::MenuCount() + (renut::game::MenuOpen() ? 0 : 1));
         Release();
+      }
       break;
     default:
       break;
@@ -142,10 +157,17 @@ public:
   }
 
 private:
+  // The mouse is captured again once this many menus have come up and none is left.
+  void ResumeAfter(uint32_t menus) {
+    resume_ = true;
+    resume_after_ = menus;
+  }
+
   // The pointer locked (relative motion), hidden; Release frees it.
   void Capture() {
     if (!input_)
       return;
+    resume_ = false;
     input_->SetPointerMode(rex::PointerMode::kLocked);
     {
       std::lock_guard lock(g_motion_mutex);
@@ -166,6 +188,8 @@ private:
   rex::ui::IUISystem *ui_ = nullptr;
   rex::hid::IInputSystem *input_ = nullptr;
   rex::ScopeGuard guard_;
+  bool resume_ = false;
+  uint32_t resume_after_ = 0;
 };
 
 MouseCapture &g_capture = *new MouseCapture();  // never freed: no listener removal at exit

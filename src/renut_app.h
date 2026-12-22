@@ -19,6 +19,7 @@
 #include "renut_engine/app/renut_logging.h"
 #include "renut_engine/ui/renut_logging_overlay.h"
 #include "renut_engine/ui/launcher_menu.h"
+#include "renut_engine/ui/sdk_key_binds.h"
 #include <rexcrash/rexcrash.h>
 #include <rexfabric/rexfabric.h>
 #include "renut_engine/ui/settings_dialog.h"
@@ -161,12 +162,13 @@ protected:
         (void)REX_SETTINGS().SetText(rex::SettingLayer::kRuntime, "hid.guide_button", "true");
         InstallThirdPartyUI();
         renut::gpu::overlay::SplitLargeDrawLists(GetUI().GetImGuiIO().Ctx);
+        BindKeysInSdkSettings(GetUI().GetImGuiIO().Ctx);
 
         // Sentry's filter doesn't chain, so reNut's minidump filter goes back on top of it.
         renut::crash::InstallCrashDumps();
-        // Listeners hear events in the order added: the launcher's key capture, the keyboard, then the mouse camera.
+        // Listeners hear events in the order added: the keyboard, then the mouse camera.
         launcher_->Init(
-            app_name_, CurrentPaths(), config_path_, GetUI(),
+            app_name_, CurrentPaths(), config_path_,
             [this](renut::setup::Paths paths) { Play(paths); },
             [] { rex::app::RequestShutdown(0); });
         renut::game::AttachKeyboard(GetUI());
