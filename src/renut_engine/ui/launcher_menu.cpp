@@ -234,6 +234,7 @@ constexpr Setting kGraphicsSettings[] = {
 // (Nuts&Bolts/Input's renut_key_*).
 constexpr Setting kInputSettings[] = {
     {"renut.renut_keyboard", "Keyboard Controls"},
+    {"renut.renut_free_camera", "Free Camera"},
     {"renut.renut_mouse_camera", "Mouse Camera"},
     {"renut.renut_mouse_sensitivity", "Mouse Sensitivity"},
     {"renut.renut_mouse_invert_y", "Mouse Invert Y"},

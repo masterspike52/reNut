@@ -385,6 +385,7 @@ constexpr renut::graphics_menu::CategorizedSetting kCategorized[] = {
     {"renut_key_dpad_left", "Nuts&Bolts/Input"},
     {"renut_key_dpad_right", "Nuts&Bolts/Input"},
     {"renut_key_guide", "Nuts&Bolts/Input"},
+    {"renut_free_camera", "Nuts&Bolts/Input"},
     {"renut_mouse_camera", "Nuts&Bolts/Input"},
     {"renut_mouse_sensitivity", "Nuts&Bolts/Input"},
     {"renut_mouse_invert_y", "Nuts&Bolts/Input"},
