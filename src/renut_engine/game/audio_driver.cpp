@@ -185,3 +185,21 @@ REX_HOOK(sub_8264EE20, renut::game::audio_driver::EngineRender_hook);
 REX_HOOK(rex_XAUDIO__CXenonRenderer__SetCallback, renut::game::audio_driver::SetCallback_hook);
 REX_HOOK(rex_XAUDIO__CXenonRenderer__Process, renut::game::audio_driver::Process_hook);
 REX_HOOK(rex_XAUDIO__CEngine__Initialize, renut::game::audio_driver::EngineInitialize_hook);
+
+REX_EXTERN(__imp__rex_SendNotification_CWave_XACT__IAAXE_Z);
+
+// XACT's CWave::SendNotification (wave, type) walks [[[[[wave + 92] + 44] + 16] + 20] + 52]
+// to the engine's callback with no null checks; with a link of a wave's owner gone (torn down
+// on the game thread) the audio thread faulted reading 0x14. The notification then reaches no
+// one, so it is dropped, as the function itself does when no callback is set.
+REX_HOOK_RAW(rex_SendNotification_CWave_XACT__IAAXE_Z) {
+  uint32_t at = renut::guest::Load32(base, ctx.r3.u32 + 92);
+  if (at) {
+    for (const uint32_t offset : {44u, 16u, 20u, 52u}) {
+      at = renut::guest::Load32(base, at + offset);
+      if (!at)
+        return;
+    }
+  }
+  __imp__rex_SendNotification_CWave_XACT__IAAXE_Z(ctx, base);
+}
