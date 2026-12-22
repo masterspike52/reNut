@@ -13,4 +13,8 @@ project_name = "renut"
 file_path = "assets/default.xex"
 out_directory_path = "generated"
 
+# TU3 shrinks the image to 0x82F20000, but the loader first maps the full base XEX.
+# Keep the indirect call table past both images.
+function_table_base = 0x830A0000
+
 
